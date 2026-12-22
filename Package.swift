@@ -4,7 +4,7 @@ import PackageDescription
 let v5: [SwiftSetting] = [.swiftLanguageMode(.v5)]
 
 // CryptoKit off Apple platforms: swift-crypto, the same API (Crypto.swift picks it when CryptoKit is missing)
-#if os(Linux) || os(Windows)
+#if os(Linux) || os(Windows) || V57_ANDROID
 let crypto: [Target.Dependency] = [.product(name: "Crypto", package: "swift-crypto")]
 let dependencies: [Package.Dependency] = [.package(url: "https://github.com/apple/swift-crypto.git", "3.0.0" ..< "5.0.0")]
 #else

@@ -1,5 +1,8 @@
 import ChannelServer
 import Foundation
+#if canImport(Android)
+import Android
+#endif
 
 // The hub host's own agent (hub-server's src/network/local-agent.ts): a `machine` agent proves it runs on the hub's
 // host over the agent's local socket; an Apple app's packet tunnel binds as `apple-app` with short readiness leases.
@@ -114,7 +117,7 @@ enum LocalAgent {
       defer { freeaddrinfo(info) }
       let descriptor = socket(first.pointee.ai_family, first.pointee.ai_socktype, first.pointee.ai_protocol)
       guard descriptor >= 0 else { throw ChannelFailure("local agent unreachable") }
-      guard Foundation.connect(descriptor, first.pointee.ai_addr, first.pointee.ai_addrlen) == 0 else {
+      guard posixConnect(descriptor, first.pointee.ai_addr, first.pointee.ai_addrlen) == 0 else {
         close(descriptor)
         throw ChannelFailure("local agent unreachable")
       }
@@ -133,7 +136,7 @@ enum LocalAgent {
       for (index, byte) in path.enumerated() { buffer[index] = byte }
     }
     let result = withUnsafePointer(to: &address) {
-      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Foundation.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { posixConnect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
     }
     guard result == 0 else {
       close(descriptor)
@@ -315,6 +318,11 @@ final class LocalAgentBindings {
     }
     return .object(result)
   }
+}
+
+/// The C library's `connect`, which `LocalAgent.connect` shadows
+private func posixConnect(_ descriptor: Int32, _ address: UnsafePointer<sockaddr>, _ length: socklen_t) -> Int32 {
+  connect(descriptor, address, length)
 }
 
 /// SOCK_STREAM as `socket` takes it: Glibc imports it as an enum

@@ -1,5 +1,8 @@
 import ChannelServer
 import Foundation
+#if canImport(Android)
+import Android
+#endif
 
 extension HubServer {
   /// A pairing code for the first owner (protocol.md section 12)

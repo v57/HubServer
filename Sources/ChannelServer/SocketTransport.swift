@@ -1,8 +1,27 @@
-#if !canImport(Network) && canImport(Glibc)
+#if !canImport(Network) && (canImport(Glibc) || canImport(Android))
 import Foundation
+#if canImport(Glibc)
 import Glibc
+#else
+import Android
+#endif
 
-/// TCP on POSIX sockets, where Network.framework is missing (Linux): a non-blocking listening socket and
+/// SOCK_STREAM as `socket` takes it (Glibc imports it as an enum) and `getnameinfo`'s buffer size type.
+#if canImport(Glibc)
+private let streamSocket = Int32(SOCK_STREAM.rawValue)
+private typealias NameLength = socklen_t
+#else
+private let streamSocket = SOCK_STREAM
+private typealias NameLength = Int
+#endif
+private var systemError: Int32 { errno }
+
+// The C library's calls, which the methods below would shadow.
+private func posixAccept(_ descriptor: Int32) -> Int32 { accept(descriptor, nil, nil) }
+private func posixListen(_ descriptor: Int32, _ backlog: Int32) -> Int32 { listen(descriptor, backlog) }
+private func posixClose(_ descriptor: Int32) { _ = close(descriptor) }
+
+/// TCP on POSIX sockets, where Network.framework is missing (Linux, Android): a non-blocking listening socket and
 /// connections driven by dispatch sources on the listener's queue.
 public final class SocketStreamListener: ByteStreamListener {
   public let address: ListenAddress
@@ -28,7 +47,7 @@ public final class SocketStreamListener: ByteStreamListener {
     source.setEventHandler { [weak self] in
       guard let self else { return }
       while true {
-        let client = Glibc.accept(descriptor, nil, nil)
+        let client = posixAccept(descriptor)
         guard client >= 0 else { break }
         SocketStream.configure(client)
         let stream = SocketStream(client, queue: queue)
@@ -61,7 +80,7 @@ public final class SocketStreamListener: ByteStreamListener {
     if let host = address.host {
       var hints = addrinfo()
       hints.ai_flags = AI_NUMERICHOST | AI_PASSIVE
-      hints.ai_socktype = Int32(SOCK_STREAM.rawValue)
+      hints.ai_socktype = streamSocket
       var info: UnsafeMutablePointer<addrinfo>?
       guard getaddrinfo(host, String(address.port), &hints, &info) == 0, let first = info else {
         throw SocketError("invalid listen address \(address)")
@@ -79,7 +98,7 @@ public final class SocketStreamListener: ByteStreamListener {
       length = socklen_t(MemoryLayout<sockaddr_in6>.size)
       withUnsafeMutableBytes(of: &storage) { $0.copyMemory(from: withUnsafeBytes(of: any) { $0 }) }
     }
-    let descriptor = socket(family, Int32(SOCK_STREAM.rawValue), 0)
+    let descriptor = socket(family, streamSocket, 0)
     guard descriptor >= 0 else { throw SocketError.errno("socket") }
     var on: Int32 = 1
     var off: Int32 = 0
@@ -90,7 +109,7 @@ public final class SocketStreamListener: ByteStreamListener {
     let bound = withUnsafePointer(to: &storage) {
       $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(descriptor, $0, length) }
     }
-    guard bound == 0, Glibc.listen(descriptor, 128) == 0 else {
+    guard bound == 0, posixListen(descriptor, 128) == 0 else {
       let error = SocketError.errno("bind \(address)")
       close(descriptor)
       throw error
@@ -173,7 +192,9 @@ final class SocketStream: ByteStream {
   /// Writes what the socket takes now, and waits for it to take the rest
   private func flush() {
     while !pending.isEmpty, !isFinished {
-      let count = pending.withUnsafeBytes { send(descriptor, $0.baseAddress, $0.count, Int32(MSG_NOSIGNAL)) }
+      let count = pending.withUnsafeBytes { bytes in
+        bytes.baseAddress.map { send(descriptor, $0, bytes.count, Int32(MSG_NOSIGNAL)) } ?? 0
+      }
       if count > 0 {
         pending.removeFirst(count)
       } else if count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) {
@@ -220,10 +241,10 @@ final class SocketStream: ByteStream {
     writeSource = nil
     let descriptor = self.descriptor
     if let readSource {
-      readSource.setCancelHandler { Glibc.close(descriptor) }
+      readSource.setCancelHandler { posixClose(descriptor) }
       readSource.cancel()
     } else {
-      Glibc.close(descriptor)
+      posixClose(descriptor)
     }
     readSource = nil
     pending = Data()
@@ -246,7 +267,7 @@ final class SocketStream: ByteStream {
     var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
     let named = withUnsafePointer(to: &storage) {
       $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-        getnameinfo($0, length, &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST)
+        getnameinfo($0, length, &host, NameLength(host.count), nil, 0, NI_NUMERICHOST)
       }
     }
     guard named == 0 else { return nil }
@@ -261,7 +282,7 @@ struct SocketError: Error, CustomStringConvertible {
   let description: String
   init(_ description: String) { self.description = description }
   static func errno(_ call: String) -> SocketError {
-    SocketError("\(call): \(String(cString: strerror(Glibc.errno)))")
+    SocketError("\(call): \(String(cString: strerror(systemError)))")
   }
 }
 #endif

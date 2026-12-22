@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Android)
+import Android
+#endif
 
 /// A JSON file in the data directory (protocol.md section 7). Writes are debounced, encoded on the hub's queue and
 /// written atomically on a background queue, one at a time. A missing file loads as nothing. A file that can't be
