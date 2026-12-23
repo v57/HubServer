@@ -461,7 +461,7 @@ final class NetworkAPI {
   }
 
   private func canUseGatewayAPI(_ connection: HubConnection) -> Bool {
-    connection.key != nil && (isOwner(connection) || gatewayClient(connection) != nil)
+    connection.key != nil && (isOwner(connection) || gatewayClient(connection) != nil || isOnMemberDevice(connection))
   }
 
   /// The caller as a gateway client: its registered profile, or the member its device (or key) stays while the hub
@@ -596,8 +596,15 @@ final class NetworkAPI {
   private func canViewResource(_ resource: NetworkResource, _ connection: HubConnection) -> Bool {
     guard let key = connection.key else { return false }
     if resource.ownerKey == key || isOwner(connection) { return true }
-    guard agents.profile(key) != nil else { return false }
+    guard agents.profile(key) != nil || isOnMemberDevice(connection) else { return false }
     return canAccessShare(resource, connection)
+  }
+
+  /// A service of a device whose agent is bound: the apps there aren't the agent, but what the network shows its agent
+  /// (shares they may open, gateways) is theirs to see. Grants and binds stay the agent's.
+  private func isOnMemberDevice(_ connection: HubConnection) -> Bool {
+    guard connection.key != nil, let device = connection.device else { return false }
+    return agentDevices.contains { $0.value == device && agents.profile($0.key) != nil }
   }
 
   /// Share access is a grant (protocol.md section 9): owners and the share's own service always, unless the share
@@ -753,6 +760,9 @@ final class NetworkAPI {
     if isOwner(connection) || (connection.key != nil && connection.key == localAgentKey) { return listMembers() }
     var visible = Set(visibleProviders(connection).map(\.key))
     if let key = connection.key, agents.profile(key) != nil { visible.insert(key) }
+    if isOnMemberDevice(connection) {
+      for (key, device) in agentDevices where device == connection.device { visible.insert(key) }
+    }
     // A device that shares its internet is listed for the members who may use it, with the WireGuard key its gateway
     // status already gives them: their app matches the two by it
     let gatewayKeys = canUseGatewayAPI(connection) ? Set(gateways.keys) : []
