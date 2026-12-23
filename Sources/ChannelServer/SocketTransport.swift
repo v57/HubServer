@@ -96,7 +96,10 @@ public final class SocketStreamListener: ByteStreamListener {
       any.sin6_addr = in6addr_any
       family = AF_INET6
       length = socklen_t(MemoryLayout<sockaddr_in6>.size)
-      withUnsafeMutableBytes(of: &storage) { $0.copyMemory(from: withUnsafeBytes(of: any) { $0 }) }
+      withUnsafeMutableBytes(of: &storage) { storage in
+        // Inside the closure: a pointer to `any` that leaves it points at nothing once the compiler reuses its place
+        withUnsafeBytes(of: any) { storage.copyMemory(from: $0) }
+      }
     }
     let descriptor = socket(family, streamSocket, 0)
     guard descriptor >= 0 else { throw SocketError.errno("socket") }
