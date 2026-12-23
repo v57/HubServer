@@ -24,7 +24,7 @@ public final class WebSocketServer: ChannelTransport {
     self.options = options
   }
 
-  #if canImport(Network)
+  #if canImport(Network) && canImport(Darwin)
   /// Network.framework TCP on `address`
   public convenience init(_ address: ListenAddress, options: Options = Options()) {
     self.init(listener: NetworkStreamListener(address), options: options)

@@ -115,7 +115,7 @@ public struct ListenAddress: Sendable, Equatable, CustomStringConvertible {
 /// Plain TCP on `address` with this platform's listener: Network.framework on Apple platforms, POSIX sockets where
 /// it's missing
 public func makeByteStreamListener(_ address: ListenAddress) -> ByteStreamListener {
-  #if canImport(Network)
+  #if canImport(Network) && canImport(Darwin)
   NetworkStreamListener(address)
   #else
   SocketStreamListener(address)

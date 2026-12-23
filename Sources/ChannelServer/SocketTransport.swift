@@ -1,4 +1,4 @@
-#if !canImport(Network) && (canImport(Glibc) || canImport(Android))
+#if !canImport(Darwin) && (canImport(Glibc) || canImport(Android))
 import Foundation
 #if canImport(Glibc)
 import Glibc

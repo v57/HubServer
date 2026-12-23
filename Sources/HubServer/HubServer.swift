@@ -259,7 +259,7 @@ public final class HubServer: @unchecked Sendable {
   }
 
   private func makeTransport(_ address: ListenAddress) -> ChannelTransport {
-    #if canImport(Network) || canImport(Glibc) || canImport(Android)
+    #if canImport(Network) && canImport(Darwin) || canImport(Glibc) || canImport(Android)
     WebSocketServer(address)
     #else
     fatalError("HubServer needs a ByteStreamListener on this platform")
