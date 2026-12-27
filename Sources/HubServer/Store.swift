@@ -51,11 +51,11 @@ final class JSONStore {
     }
   }
 
-  /// Encodes now and queues the write
-  func writeNow() {
+  /// Encodes now and queues the write. `done` runs on the hub's queue once it is on disk, or with why it isn't.
+  func writeNow(done: ((Error?) -> Void)? = nil) {
     isSavePending = false
     let data = Data(encode().prettyText.utf8)
-    storage.write(data, to: url, mode: mode)
+    storage.write(data, to: url, mode: mode, done: done)
   }
 
   /// Writes now if a save is pending
@@ -89,15 +89,33 @@ final class Storage {
 
   func url(_ name: String) -> URL { directory.appendingPathComponent(name) }
 
-  func write(_ data: Data, to url: URL, mode: mode_t) {
-    let log = self.log
+  func write(_ data: Data, to url: URL, mode: mode_t, done: ((Error?) -> Void)? = nil) {
+    let log = self.log, queue = self.queue
     io.async {
+      var failure: Error?
       do {
         try atomicWrite(data, to: url, mode: mode)
       } catch {
         log("Failed to write \(url.lastPathComponent): \(error)")
+        failure = error
       }
+      if let done { queue.async { [failure] in done(failure) } }
     }
+  }
+
+  /// Reads a file after the writes queued before, and answers on the hub's queue
+  func read(_ url: URL, _ done: @escaping (Data?) -> Void) {
+    let queue = self.queue
+    io.async {
+      let data = FileManager.default.contents(atPath: url.path)
+      queue.async { done(data) }
+    }
+  }
+
+  /// Runs on the hub's queue once everything queued so far is on disk
+  func whenWritten(_ done: @escaping () -> Void) {
+    let queue = self.queue
+    io.async { queue.async(execute: done) }
   }
 
   func remove(_ url: URL) {

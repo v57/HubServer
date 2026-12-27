@@ -36,6 +36,7 @@ final class Hub: @unchecked Sendable {
   private(set) var name: String
   let network: NetworkAPI
   let netNode: NetNodeStore
+  let store: SharedStore
   /// `hub/net/test/complete` results, in memory
   var testResults: [String: JSON] = [:]
   var onChange: () -> Void = {}
@@ -60,6 +61,7 @@ final class Hub: @unchecked Sendable {
     live = LiveValues(queue: queue)
     network = NetworkAPI(storage: storage, security: security, key: key, queue: queue)
     netNode = NetNodeStore(storage: storage)
+    store = SharedStore(storage: storage, security: security)
     headerStore = storage.store("header.json")
     name = configuration.name ?? HubServer.Configuration.hostName
 
@@ -85,6 +87,7 @@ final class Hub: @unchecked Sendable {
     if configuration.listen.port != 0 { network.hubPort = Int(configuration.listen.port) }
     network.load()
     netNode.load()
+    store.load()
     for (path, name) in networkAPINames { security.names.register(path, name: name) }
     gate.admit = { [unowned self] request in admit(request) }
     observeChanges()
@@ -295,6 +298,7 @@ final class Hub: @unchecked Sendable {
   }
 
   private func observeChanges() {
+    store.onChange = { [unowned self] in live.changed(.stores) }
     security.grants.onChange = { [unowned self] changed in
       network.grantsChanged(changed)
       live.changed(.grants, .groups)
@@ -320,6 +324,7 @@ final class Hub: @unchecked Sendable {
   func connectionsChanged() {
     live.changed(.connections, .devices, .status, .badges, .providers, .api, .netList)
     live.changedDeviceData()
+    store.accessChanged()
     onChange()
   }
 
@@ -339,10 +344,15 @@ final class Hub: @unchecked Sendable {
     return group
   }
 
+  /// Paths and patterns as the paths services registered (protocol.md section 17)
+  private func pathsUnder(_ paths: [String]) -> [String] {
+    paths.flatMap { path in isHostPattern(path) ? services.keys.filter { coversPath(path, $0) } : [path] }
+  }
+
   private func addServices(_ connection: HubConnection, _ paths: [String]) {
     for path in paths where !path.isEmpty && !connection.services.contains(path) {
       connection.services.insert(path)
-      let enabled = security.allowsHost(connection.principal, path)
+      let enabled = security.allowsHost(connection.principal, path, patterns: connection.hosts)
       if group(path).add(Provider(connection: connection, enabled: enabled)) { api.insert(path) }
     }
   }
@@ -762,10 +772,27 @@ final class Hub: @unchecked Sendable {
     registerSecurityRoutes()
     registerDeviceRoutes()
     registerNetworkRoutes()
+    registerStoreRoutes()
   }
 
   private func stream(_ stream: IncomingStream, _ topic: LiveTopic, _ compute: @escaping () throws -> JSON) throws {
     try live.stream(stream, topic: topic, compute: compute)
+  }
+
+  /// The shared store (protocol.md section 16)
+  private func registerStoreRoutes() {
+    router
+      .stream("hub/store/collections") { [unowned self] call in
+        try stream(call, .stores) { [unowned self] in store.visible(caller(call.peer)) }
+      }
+      .post("hub/store/collection", answering: { [unowned self] call in try store.configure(call) })
+      .post("hub/store/collection/remove", answering: { [unowned self] call in try store.removeCollection(call) })
+      .post("hub/store/put", answering: { [unowned self] call in try store.put(call, caller(call.peer)) })
+      .post("hub/store/delete", answering: { [unowned self] call in try store.delete(call, caller(call.peer)) })
+      .post("hub/store/get", answering: { [unowned self] call in try store.get(call, caller(call.peer)) })
+      .stream("hub/store/watch") { [unowned self] call in
+        try store.watch(call) { [unowned self] in caller(call.peer) }
+      }
   }
 
   private func registerHubRoutes() {
@@ -854,6 +881,10 @@ final class Hub: @unchecked Sendable {
   private func serviceUpdate(_ connection: HubConnection, _ body: JSON?) {
     if body?["reporter"] == .bool(true), !reporterCandidates.contains(where: { $0 === connection }) {
       reporterCandidates.append(connection)
+    }
+    if let hosts = body?["hosts"]?.array {
+      connection.hosts = Array(hosts.compactMap(\.string).filter(isHostPattern).prefix(16))
+      security.askHosts(connection.principal, connection.hosts)
     }
     if let headers = body?["services"]?.array {
       connection.apiDescriptions = ApiDescriptions.read(headers)
@@ -976,10 +1007,11 @@ final class Hub: @unchecked Sendable {
         let revoke = call.body?["revoke"]?.strings ?? []
         security.host.allow(key, allow)
         security.host.revoke(key, revoke)
-        for path in allow {
+        for path in pathsUnder(allow) {
           if services[path]?.allowKey(key).enabled == true { api.insert(path) }
         }
-        for path in revoke {
+        // Another approval may still cover a path
+        for path in pathsUnder(revoke) where !security.host.allows(key, path) {
           if services[path]?.revokeKey(key).disabled == true { api.remove(path) }
         }
         connectionsChanged()

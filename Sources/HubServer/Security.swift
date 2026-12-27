@@ -20,7 +20,9 @@ private let publicBuiltins: Set<String> = [
 // `hub/net/bind` keeps the proof of its bind kind, `hub/net/node` tells agents where their node is, `hub/pair`
 // takes any keyed caller (section 12), `hub/profile/update` labels the caller's own connection,
 // `hub/device/request` answers for its own certificate, `hub/net/invitations/hold` checks for an owner or an agent
-private let authBuiltins: Set<String> = ["hub/api/services", "hub/net/bind", "hub/net/node", "hub/pair", "hub/grant/check", "hub/profile/update", "hub/device/request", "hub/device/attach/ask", "hub/net/invitations/hold"]
+private let authBuiltins: Set<String> = ["hub/api/services", "hub/net/bind", "hub/net/node", "hub/pair", "hub/grant/check", "hub/profile/update", "hub/device/request", "hub/device/attach/ask", "hub/net/invitations/hold",
+  // Checked per collection, protocol.md section 16
+  "hub/store/collections", "hub/store/put", "hub/store/delete", "hub/store/get", "hub/store/watch"]
 private let reporterBuiltins: Set<String> = ["hub/device/describe", "hub/device/data"]
 // The attach paths check their caller themselves: an owner, or the parent on its own connection
 private let grantBuiltins: Set<String> = ["hub/devices", "hub/devices/data", "hub/device/attach", "hub/device/attach/requests", "hub/device/attach/dismiss", "hub/device/detach"]
@@ -541,6 +543,24 @@ final class PathNames {
     store.save()
     onChange()
   }
+  func remove(_ path: String) {
+    guard names[path] != nil else { return }
+    names[path] = nil
+    store.save()
+    onChange()
+  }
+}
+
+/// `js/*` covers every path below `js/` (protocol.md section 17)
+func isHostPattern(_ text: String) -> Bool {
+  guard text.hasSuffix("/*"), text.utf16.count <= 130 else { return false }
+  let path = text.dropLast(2)
+  return !path.isEmpty && !path.contains("*") && !path.hasSuffix("/") && !text.hasPrefix("hub/") && !text.hasPrefix("network/")
+}
+func coversPath(_ pattern: String, _ path: String) -> Bool {
+  guard pattern.hasSuffix("/*") else { return false }
+  let prefix = pattern.dropLast()
+  return path.hasPrefix(prefix) && path.count > prefix.count
 }
 
 /// `services.json`: which keys may host which paths. Requests waiting for approval stay in memory.
@@ -557,7 +577,10 @@ final class HostApprovals {
   func load() {
     store.load { data in allowed = OrderedSets(data["allowed"]) }
   }
-  func allows(_ key: String, _ path: String) -> Bool { allowed.contains(path, in: key) }
+  /// Allowed itself, or by a pattern covering it
+  func allows(_ key: String, _ path: String) -> Bool {
+    allowed.contains(path, in: key) || allowed.values(key).contains { coversPath($0, path) }
+  }
   func ask(_ key: String, _ path: String) {
     if pending.insert(path, into: key) { onPendingChange() }
   }
@@ -566,6 +589,7 @@ final class HostApprovals {
     for path in paths {
       pending.remove(path, from: key)
       allowed.insert(path, into: key)
+      for covered in pending.values(key) where coversPath(path, covered) { pending.remove(covered, from: key) }
     }
     store.save()
     onPendingChange()
@@ -930,15 +954,21 @@ final class Security {
     (try? checkBuiltin(caller, path)) != nil
   }
 
-  /// Whether the connection may provide the path. Asks the owners when it may not.
-  func allowsHost(_ principal: Principal, _ path: String) -> Bool {
+  /// Whether the connection may provide the path. Asks the owners when it may not, for the pattern of `patterns`
+  /// covering it.
+  func allowsHost(_ principal: Principal, _ path: String, patterns: [String] = []) -> Bool {
     guard let key = principal.key else { return false }
     if path == "hub" || path.hasPrefix("hub/") { return false }
     if let launcher, key == launcher, path.hasPrefix("launcher/") { return true }
     if isOwner(principal) { return true }
     if host.allows(key, path) { return true }
-    host.ask(key, path)
+    host.ask(key, patterns.first { coversPath($0, path) } ?? path)
     return false
+  }
+  /// `hub/service/update { hosts }`: asks for the patterns the connection may not provide yet (protocol.md section 17)
+  func askHosts(_ principal: Principal, _ patterns: [String]) {
+    guard let key = principal.key, !isOwner(principal) else { return }
+    for pattern in patterns where !host.allows(key, pattern) { host.ask(key, pattern) }
   }
 
   /// Checks an `auth` header. Returns the key, nil for an anonymous connection; throws to refuse the connection.

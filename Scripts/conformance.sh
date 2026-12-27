@@ -4,4 +4,6 @@
 set -e
 cd "$(dirname "$0")/.."
 swift build --product hub-server-swift
-HUB_SERVER_CMD="$PWD/.build/debug/hub-server-swift" exec bun ../hub-server/test/conformance/e2e-hub.ts
+export HUB_SERVER_CMD="$PWD/.build/debug/hub-server-swift"
+bun ../hub-server/test/conformance/e2e-hub.ts
+bun ../hub-server/test/conformance/shared-store.ts

@@ -24,6 +24,8 @@ final class HubConnection {
   /// `hub/device/attach/ask` from a device with no row yet: it goes on the row when that's made
   var attachAsk: AttachAsk?
   var isOpen = false
+  /// Patterns of paths it asked to provide (`hub/service/update { hosts }`)
+  var hosts: [String] = []
   /// Its paths take no new calls (`hub/service/update { draining: true }`); running calls go on
   var draining = false
   /// It authenticated with a v1 token
