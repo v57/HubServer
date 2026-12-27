@@ -52,15 +52,18 @@ final class Provider {
   var reserved = 0
   /// Takes no new calls, see `ServiceGroup.setDraining`
   var draining: Bool
-  init(connection: HubConnection, enabled: Bool) {
+  init(connection: HubConnection, enabled: Bool, limit: Int = 0) {
     self.connection = connection
     self.enabled = enabled
+    self.limit = limit
     self.draining = connection.draining
   }
   var load: Int { running.count }
-  var isLimited: Bool { limit > 0 && load + reserved >= limit }
+  /// Its connection closed: its calls end before its paths are removed, and the room that makes is no room for others
+  var isGone: Bool { connection.peer?.isClosed == true }
+  var isLimited: Bool { isGone || (limit > 0 && load + reserved >= limit) }
   /// Nothing running or about to
-  var isIdle: Bool { load == 0 && reserved == 0 }
+  var isIdle: Bool { !isGone && load == 0 && reserved == 0 }
 }
 
 /// Picks the provider of the next request
@@ -79,7 +82,7 @@ final class LoadBalancer {
     guard !providers.isEmpty else { return nil }
     switch kind {
     case .random:
-      return providers.randomElement()
+      return providers.filter { !$0.isGone }.randomElement()
     case .counter:
       for _ in 0..<providers.count {
         index += 1
@@ -151,6 +154,7 @@ final class ServiceGroup {
   /// Adds a provider. Returns true when the path became available.
   @discardableResult
   func add(_ provider: Provider) -> Bool {
+    if provider.limit > 0 { allowLimits() }
     if provider.enabled, provider.draining {
       if !draining.contains(where: { $0.connection === provider.connection }) { draining.append(provider) }
       return false
@@ -276,11 +280,14 @@ final class ServiceGroup {
     (providers + draining).contains { publicConnections.contains(ObjectIdentifier($0.connection)) }
   }
 
+  private func allowLimits() {
+    guard !limited else { return }
+    limited = true
+    if !balancer.kind.allowsLimit { balancer = LoadBalancer(.counter) }
+  }
+
   func setLimit(_ connection: HubConnection, _ limit: Int) {
-    if limit > 0, !limited {
-      limited = true
-      if !balancer.kind.allowsLimit { balancer = LoadBalancer(.counter) }
-    }
+    if limit > 0 { allowLimits() }
     (providers + disabled + draining).first { $0.connection === connection }?.limit = limit
     drain()
   }

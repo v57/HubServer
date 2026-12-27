@@ -349,11 +349,12 @@ final class Hub: @unchecked Sendable {
     paths.flatMap { path in isHostPattern(path) ? services.keys.filter { coversPath(path, $0) } : [path] }
   }
 
-  private func addServices(_ connection: HubConnection, _ paths: [String]) {
+  /// `limits` apply from the start: a new provider gets waiting calls as it's added
+  private func addServices(_ connection: HubConnection, _ paths: [String], limits: [String: Int] = [:]) {
     for path in paths where !path.isEmpty && !connection.services.contains(path) {
       connection.services.insert(path)
       let enabled = security.allowsHost(connection.principal, path, patterns: connection.hosts)
-      if group(path).add(Provider(connection: connection, enabled: enabled)) { api.insert(path) }
+      if group(path).add(Provider(connection: connection, enabled: enabled, limit: max(0, limits[path] ?? 0))) { api.insert(path) }
     }
   }
 
@@ -890,7 +891,8 @@ final class Hub: @unchecked Sendable {
       connection.apiDescriptions = ApiDescriptions.read(headers)
       let paths = headers.compactMap { $0["path"]?.string }
       let wanted = Set(paths)
-      addServices(connection, paths.filter { !connection.services.contains($0) })
+      let limits = Dictionary(headers.compactMap { header in header["path"]?.string.map { ($0, header["limit"]?.int ?? 0) } }) { $1 }
+      addServices(connection, paths.filter { !connection.services.contains($0) }, limits: limits)
       removeServices(connection, connection.services.filter { !wanted.contains($0) })
       for header in headers {
         guard let path = header["path"]?.string, let group = services[path] else { continue }
